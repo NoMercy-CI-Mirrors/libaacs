@@ -48,6 +48,10 @@ case "${host_os}" in
         ;;
     esac
     ;;
+  *android*)
+    SYS=android
+    LDFLAGS="${LDFLAGS} -Wl,-z,max-page-size=16384"
+    ;;
   *darwin*)
     SYS=darwin
     AC_DEFINE([USE_IOKIT], 1, [Use IOKit for MMC access])
@@ -61,6 +65,7 @@ esac
 
 AM_CONDITIONAL(HAVE_WIN32,   test "${SYS}" = "mingw32")
 AM_CONDITIONAL(HAVE_DARWIN,  test "${SYS}" = "darwin")
+AM_CONDITIONAL(HAVE_ANDROID, test "${SYS}" = "android")
 
 dnl configure options
 AC_ARG_ENABLE([werror],

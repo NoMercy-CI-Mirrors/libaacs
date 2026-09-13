@@ -50,6 +50,13 @@ libaacs_la_SOURCES=\
 EXTRA_libaacs_la_SOURCES=\
 	src/libaacs/ec.c
 
+if HAVE_ANDROID
+libaacs_la_SOURCES+= \
+	src/file/dirs_android.c \
+	src/file/file_posix.c \
+	src/file/mmc_device_linux.c \
+	src/file/path.c
+else
 if HAVE_DARWIN
 libaacs_la_SOURCES+= \
 	src/file/dirs_darwin.c \
@@ -69,6 +76,7 @@ libaacs_la_SOURCES+= \
 	src/file/path.c
 endif
 endif
+endif
 
 pkginclude_HEADERS = \
 	src/libaacs/aacs.h \
@@ -77,6 +85,17 @@ pkginclude_HEADERS = \
 
 libaacs_la_LDFLAGS= -no-undefined -version-info $(LT_VERSION_INFO)
 libaacs_la_LIBADD = $(LIBGCRYPT_LIBS) $(GPG_ERROR_LIBS)
+
+# -llog is what src/util/logging.c needs to reach logcat, and it has to be
+# named by EVERY target that compiles that file - not just the library.
+if HAVE_ANDROID
+libaacs_la_LIBADD += -llog
+parser_test_LDADD = -llog
+uk_dump_LDADD = -llog
+mkb_dump_LDADD = -llog
+cci_dump_LDADD = -llog
+endif
+
 pkgconfigdir = $(libdir)/pkgconfig
 pkgconfig_DATA = src/libaacs.pc
 
