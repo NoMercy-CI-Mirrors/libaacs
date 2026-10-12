@@ -48,10 +48,18 @@
 #define SECTOR_LEN       2048  /* bus encryption block size */
 #define ALIGNED_UNIT_LEN 6144  /* aacs block size */
 
+#define HDDVD_TK_COUNT   64    /* title key entries in an HD DVD title key file */
+#define HDDVD_TKF_SIZE   2480  /* size of an HD DVD title key file */
+
 
 /* HD DVD: the keys of the disc and of the selected playlist */
 typedef struct {
     uint8_t     vuk[16];
+
+    /* title keys of the selected HD DVD playlist, a CPI's TITLE_KEY_PTR picks one from 1 */
+    uint8_t     tk[HDDVD_TK_COUNT][16];
+    uint64_t    tk_ready;   /* bit n set: title key n + 1 can be used */
+    uint8_t     cpi[16];    /* from the last navigation pack, says how the packs after it are encrypted */
 } HDDVD_KEYS;
 
 struct aacs {
@@ -1192,6 +1200,162 @@ static int hddvd_open(AACS *aacs)
     return error_code;
 }
 
+static void hddvd_tkf_keys(AACS *aacs, const uint8_t *tkf, size_t size, const char *playlist)
+{
+    crypto_error_t crypto_err;
+    uint8_t mac[16];
+    char str[2*16+1];
+    unsigned i;
+
+    if (size < HDDVD_TKF_SIZE || memcmp(tkf, "DVD_HD_V_TKF", 12) || MKINT_BE32(tkf + 12) != HDDVD_TKF_SIZE) {
+        BD_DEBUG(DBG_AACS | DBG_CRIT, "Corrupt title key file for %s\n", playlist);
+        return;
+    }
+    if (memcmp(tkf + 16, playlist, 12)) {
+        BD_DEBUG(DBG_AACS | DBG_CRIT, "Title key file is for another playlist than %s\n", playlist);
+        return;
+    }
+
+    /* the file's MAC is made with the volume unique key, a wrong key can't decrypt anything */
+    crypto_err = crypto_aes_cmac(tkf, HDDVD_TKF_SIZE - 16, aacs->hddvd->vuk, mac);
+    if (crypto_err || memcmp(mac, tkf + HDDVD_TKF_SIZE - 16, 16)) {
+        BD_DEBUG(DBG_AACS | DBG_CRIT, "Title key file MAC doesn't match, wrong volume unique key\n");
+        return;
+    }
+
+    for (i = 0; i < HDDVD_TK_COUNT; i++) {
+        const uint8_t *entry = tkf + 128 + 36 * i;
+
+        /* BIFO: AV_FLG 1, the key is there, BIND_TYPE 000, bound to the volume only as on a pre-recorded disc
+         * (keys bound to a serial number or a nonce aren't supported) */
+        if ((entry[0] & 0xf0) != 0x80) {
+            continue;
+        }
+        crypto_err = crypto_aes128d(aacs->hddvd->vuk, entry + 4, aacs->hddvd->tk[i]);
+        if (crypto_err) {
+            LOG_CRYPTO_ERROR(DBG_AACS, "decrypting title key failed", crypto_err);
+            return;
+        }
+        aacs->hddvd->tk_ready |= UINT64_C(1) << i;
+        BD_DEBUG(DBG_AACS, "Title key %u: %s\n", i + 1, str_print_hex(str, aacs->hddvd->tk[i], 16));
+    }
+}
+
+/* shortcut: KEYDB.cfg names a disc by VTKF000.AACS, its title keys are used for that playlist only */
+static void hddvd_config_keys(AACS *aacs, const char *playlist)
+{
+    const title_entry_list *ce = _disc_config_entry(aacs);
+
+    if (!ce || !ce->entry.tk || strcmp(playlist, "VPLST000.XPL")) {
+        return;
+    }
+    for (const digit_key_pair_list *tk = ce->entry.tk; tk; tk = tk->next) {
+        if (tk->key_pair.digit >= 1 && tk->key_pair.digit <= HDDVD_TK_COUNT) {
+            memcpy(aacs->hddvd->tk[tk->key_pair.digit - 1], tk->key_pair.key, 16);
+            aacs->hddvd->tk_ready |= UINT64_C(1) << (tk->key_pair.digit - 1);
+        }
+    }
+    BD_DEBUG(DBG_AACS, "Title keys of %s from keydb config file\n", playlist);
+}
+
+/* each playlist has its own title key file, VPLST000.XPL has VTKF000.AACS */
+static void hddvd_select_playlist(AACS *aacs, uint32_t number)
+{
+    void   *data = NULL;
+    size_t  size;
+    char    playlist[20];
+    char   *name;
+
+    memset(aacs->hddvd->tk, 0, sizeof(aacs->hddvd->tk));
+    aacs->hddvd->tk_ready = 0;
+    memset(aacs->hddvd->cpi, 0, sizeof(aacs->hddvd->cpi));
+
+    if (number > 999) {
+        BD_DEBUG(DBG_AACS | DBG_CRIT, "aacs_select_title(%u): invalid HD DVD playlist !\n", number);
+        return;
+    }
+    snprintf(playlist, sizeof(playlist), "VPLST%03u.XPL", number);
+
+    if (!memcmp(aacs->hddvd->vuk, empty_key, 16)) {
+        hddvd_config_keys(aacs, playlist);
+        return;
+    }
+
+    name = str_printf("VTKF%03u.AACS", number);
+    if (name) {
+        size = read_hddvd_file(aacs, name, &data, _read_file);
+        hddvd_tkf_keys(aacs, data, size, playlist);
+        X_FREE(data);
+        X_FREE(name);
+    }
+}
+
+/* keeps the CPI of a navigation pack, the packs up to the next navigation pack are encrypted with it */
+static void hddvd_read_cpi(AACS *aacs, const uint8_t *pack, unsigned pes)
+{
+    /* the general control information (GCI) follows the system header, its CPI is 13 bytes after its sub_stream_id */
+    if (pack[pes + 3] == 0xbb) {
+        pes += 6 + MKINT_BE16(pack + pes + 4);
+    }
+    if (pes + 6 + 257 <= SECTOR_LEN && !memcmp(pack + pes, "\x00\x00\x01\xbf\x01\x01\x04", 7)) {
+        memcpy(aacs->hddvd->cpi, pack + pes + 6 + 13, sizeof(aacs->hddvd->cpi));
+    }
+}
+
+static int hddvd_decrypt_pack(AACS *aacs, uint8_t *pack)
+{
+    const uint8_t  *cpi = aacs->hddvd->cpi;
+    unsigned        pes = 14 + (pack[13] & 0x07);  /* after the pack header and its stuffing */
+    unsigned        key_ptr = MKINT_BE16(cpi + 1);  /* TITLE_KEY_PTR, from 1 */
+    uint8_t         seed[16], kc[16];
+    crypto_error_t  crypto_err;
+    unsigned        i;
+
+    if (memcmp(pack, "\x00\x00\x01\xba", 4) || pes + 7 > SECTOR_LEN) {
+        BD_DEBUG(DBG_AACS | DBG_CRIT, "Not an HD DVD pack\n");
+        return 0;
+    }
+
+    /* a system header, padding or a private stream 2 packet has no PES_scrambling_control,
+     * the packs that start with one (NV_PCK, ADV_PCK) are never encrypted */
+    if (memcmp(pack + pes, "\x00\x00\x01", 3) || pack[pes + 3] == 0xbb || pack[pes + 3] == 0xbe ||
+        pack[pes + 3] == 0xbf || (pack[pes + 6] & 0xc0) != 0x80) {
+        hddvd_read_cpi(aacs, pack, pes);
+        return 1;
+    }
+    /* PES_scrambling_control 01 marks an encrypted pack */
+    if (((pack[pes + 6] >> 4) & 0x03) != 0x01) {
+        return 1;
+    }
+    /* KEY_VF 10: TITLE_KEY_PTR is valid, 01 would be a segment key (sequence keys aren't supported) */
+    if ((cpi[0] >> 6) != 0x02 || key_ptr < 1 || key_ptr > HDDVD_TK_COUNT ||
+        !(aacs->hddvd->tk_ready >> (key_ptr - 1) & 1)) {
+        BD_DEBUG(DBG_AACS | DBG_CRIT, "No title key for encrypted HD DVD pack (TITLE_KEY_PTR %u)\n", key_ptr);
+        return 0;
+    }
+
+    /* content key: AES-G(title key, pack bytes 84..87 + the 12 low bytes of the CPI) */
+    memcpy(seed, pack + 84, 4);
+    memcpy(seed + 4, cpi + 4, 12);
+    crypto_err = crypto_aes128d(aacs->hddvd->tk[key_ptr - 1], seed, kc);
+    if (crypto_err) {
+        LOG_CRYPTO_ERROR(DBG_AACS, "calculating content key failed", crypto_err);
+        return 0;
+    }
+    for (i = 0; i < 16; i++) {
+        kc[i] ^= seed[i];
+    }
+
+    /* the first 128 bytes stay clear */
+    crypto_err = crypto_aacs_decrypt(kc, pack + 128, SECTOR_LEN - 128, NULL, 0);
+    if (crypto_err) {
+        LOG_CRYPTO_ERROR(DBG_AACS, "decrypting HD DVD pack failed", crypto_err);
+        return 0;
+    }
+    pack[pes + 6] &= ~0x30;
+    return 1;
+}
+
 int aacs_open_device(AACS *aacs, const char *path, const char *configfile_path)
 {
     int error_code;
@@ -1290,6 +1454,10 @@ int aacs_decrypt_bus(AACS *aacs, uint8_t *buf)
 int aacs_decrypt_unit(AACS *aacs, uint8_t *buf)
 {
     unsigned int i;
+
+    if (aacs->hddvd) {
+        return hddvd_decrypt_pack(aacs, buf);
+    }
 
     /* plain ? */
     if (!(buf[0] & 0xc0)) {
@@ -1554,6 +1722,11 @@ struct aacs_basic_cci *aacs_get_basic_cci(AACS *aacs, uint32_t title)
 void aacs_select_title(AACS *aacs, uint32_t title)
 {
     if (!aacs) {
+        return;
+    }
+
+    if (aacs->hddvd) {
+        hddvd_select_playlist(aacs, title);
         return;
     }
 

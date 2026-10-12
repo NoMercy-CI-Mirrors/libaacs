@@ -275,6 +275,32 @@ crypto_error_t crypto_aes_cmac_16(const unsigned char *data, const unsigned char
     return err;
 }
 
+crypto_error_t crypto_aes_cmac(const uint8_t *data, size_t size, const uint8_t *aes_key, uint8_t *cmac)
+{
+    gcry_error_t err;
+    uint8_t k1[16], k2[16];
+    size_t i;
+    unsigned ii;
+
+    /* AES CMAC of whole 16-byte blocks, the last block is xored with K1 */
+
+    err = _cmac_key(aes_key, k1, k2);
+    if (err)
+        return err;
+
+    memset(cmac, 0, 16);
+    for (i = 0; i < size; i += 16) {
+        for (ii = 0; ii < 16; ii++) {
+            cmac[ii] ^= data[i + ii] ^ (i + 16 == size ? k1[ii] : 0);
+        }
+        err = crypto_aes128e(aes_key, NULL, cmac);
+        if (err)
+            return err;
+    }
+
+    return 0;
+}
+
 /*
  *
  */

@@ -127,8 +127,11 @@ AACS_PUBLIC void aacs_close(AACS *aacs);
  * should be reset by selecting First Play title (0xffff) when a new playlist is
  * started.
  *
+ * HD DVD: title keys are stored per playlist. Select the number of the playlist (0 for
+ * VPLST000.XPL) when it starts. This is not optional, there is no autodetection.
+ *
  * @param aacs  AACS object
- * @param title  Current title from disc index
+ * @param title  Current title from disc index, or HD DVD playlist number
  */
 AACS_PUBLIC void aacs_select_title(AACS *aacs, uint32_t title_number);
 
@@ -138,6 +141,11 @@ AACS_PUBLIC void aacs_select_title(AACS *aacs, uint32_t title_number);
  * Remove possible bus encryption and AACS encryption.
  *
  * NOTE: only units from the same CPS unit may be decrypted in paraller.
+ *
+ * The unit is 6144 bytes on Blu-ray and one 2048-byte pack on HD DVD.
+ *
+ * HD DVD: navigation packs tell how the packs after them are encrypted. Pass every pack
+ * in stream order, the clear ones too, and start from a navigation pack after a seek.
  *
  * @param aacs  AACS object
  * @param buf  unit to decrypt
