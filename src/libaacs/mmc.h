@@ -37,6 +37,7 @@ typedef struct mmc MMC;
 
 BD_PRIVATE MMC *mmc_open(const char *path);
 BD_PRIVATE void mmc_close(MMC *mmc);
+BD_PRIVATE void mmc_set_hddvd(MMC *mmc);
 BD_PRIVATE int  mmc_read_auth(MMC *mmc, const uint8_t *host_priv_key, const uint8_t *host_cert,
                                 int request, uint8_t *p1, uint8_t *p2);
 BD_PRIVATE int  mmc_read_drive_cert(MMC *mmc, uint8_t *drive_cert);

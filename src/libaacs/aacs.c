@@ -579,6 +579,9 @@ static int _mmc_read_auth(AACS *aacs, int type, uint8_t *p1, uint8_t *p2)
     if (!(mmc = mmc_open(aacs->path))) {
         return AACS_ERROR_MMC_OPEN;
     }
+    if (aacs->hddvd) {
+        mmc_set_hddvd(mmc);
+    }
 
     int error_code = AACS_ERROR_NO_CERT;
 

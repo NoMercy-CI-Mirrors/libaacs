@@ -40,6 +40,12 @@
 
 #define MMC_MIN(a,b) ((a) < (b) ? (a) : (b))
 
+/* "Media Type" for MMC_READ_DISC_STRUCTURE */
+typedef enum {
+    MMC_MEDIA_TYPE_DVD    = 0x00,
+    MMC_MEDIA_TYPE_BLURAY = 0x01,
+} MMC_media_type;
+
 struct mmc {
     MMCDEV *dev;
 
@@ -51,6 +57,8 @@ struct mmc {
 
     uint8_t read_drive_cert;
     uint8_t aacs_version;
+
+    MMC_media_type media_type;
 };
 
 /*
@@ -68,12 +76,6 @@ enum {
 /* "Key Class" for MMC_REPORT_KEY and MMC_SEND_KEY */
 enum {
     MMC_KEY_CLASS_AACS = 0x02,
-};
-
-/* "Media Type" for MMC_READ_DISC_STRUCTURE */
-enum {
-    MMC_MEDIA_TYPE_DVD    = 0x00,
-    MMC_MEDIA_TYPE_BLURAY = 0x01,
 };
 
 /* Values for MMC_GET_CONFIGURATION RT field */
@@ -164,7 +166,7 @@ static int _mmc_read_disc_structure(MMC *mmc, uint8_t agid, uint8_t format,
     BD_DEBUG(DBG_MMC, "MMC read disc structure [format 0x%x layer %d address %d] ...\n", format, layer, address);
 
     cmd[0] = MMC_READ_DISC_STRUCTURE;
-    cmd[1] = (MMC_MEDIA_TYPE_BLURAY) & 0x0f;
+    cmd[1] = mmc->media_type & 0x0f;
     cmd[2] = (address >> 24) & 0xff;
     cmd[3] = (address >> 16) & 0xff;
     cmd[4] = (address >> 8) & 0xff;
@@ -415,6 +417,12 @@ static int _mmc_read_data_keys(MMC *mmc, uint8_t agid, uint8_t *read_data_key, u
  *
  */
 
+void mmc_set_hddvd(MMC *mmc)
+{
+    /* HD DVD is in the DVD family */
+    mmc->media_type = MMC_MEDIA_TYPE_DVD;
+}
+
 MMC *mmc_open(const char *path)
 {
     MMC *mmc;
@@ -427,6 +435,8 @@ MMC *mmc_open(const char *path)
     if (!mmc) {
         return NULL;
     }
+
+    mmc->media_type = MMC_MEDIA_TYPE_BLURAY;
 
     crypto_create_nonce(mmc->host_nonce, sizeof(mmc->host_nonce));
 
