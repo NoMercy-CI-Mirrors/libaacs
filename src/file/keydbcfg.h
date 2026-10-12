@@ -80,6 +80,7 @@ struct title_entry_t
   uint8_t vid[16];
   uint8_t vuk[16];
   digit_key_pair_list *uk;
+  digit_key_pair_list *tk; /* HD DVD title keys, numbered from 1 */
 };
 
 /* main struct for title entries, held in a list structure */

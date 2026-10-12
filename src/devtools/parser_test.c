@@ -90,12 +90,12 @@ static int print_title_entries(title_entry_list *list)
       printf("  PAK:\n");
       print_digit_key_pair_enties(cursor->entry.pak);
     }
+#endif
     if (cursor->entry.tk)
     {
       printf("  TK:\n");
       print_digit_key_pair_enties(cursor->entry.tk);
     }
-#endif
     if (cursor->entry.uk)
     {
       printf("  UK:\n");

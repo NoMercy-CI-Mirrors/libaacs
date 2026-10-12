@@ -62,7 +62,7 @@ enum
   /*ENTRY_TYPE_BN,*/
   ENTRY_TYPE_VUK,
   /*ENTRY_TYPE_PAK,*/
-  /*ENTRY_TYPE_TK,*/
+  ENTRY_TYPE_TK,
   ENTRY_TYPE_UK
 };
 
@@ -88,6 +88,8 @@ static void add_cert_entry(config_file *cf, char *host_priv_key, char *host_cert
 
 static int add_entry(title_entry_list *list, int type, const char *entry);
 static digit_key_pair_list *new_digit_key_pair_entry(int type, unsigned int digit, const char *key);
+static void add_digit_key_pair(parser_state *ps, digit_key_pair_list **list, int type,
+                               unsigned int digit, const char *key);
 /*
 static int add_date_entry(title_entry_list *list, unsigned int year,
                           unsigned int month, unsigned int day);
@@ -434,18 +436,11 @@ tk_data_list
   ;
 
 tk_data
-  : DIGIT PUNCT_HYPHEN hexstring_list
+  : DIGIT PUNCT_HYPHEN hexkey
     {
-      /*
-      if (!dkplist)
-      {
-        dkplist = new_digit_key_pair_list();
-        celist->entry.tk = dkplist;
+      if (ps->celist) {
+        add_digit_key_pair(ps, &ps->celist->entry.tk, ENTRY_TYPE_TK, $1, $3);
       }
-      dkplist = add_digit_key_pair_entry(dkplist, ENTRY_TYPE_TK, $1, $3);
-      */
-      /* not stored, only keep parsing for backward compatibility */
-      X_FREE($3);
     }
   ;
 
@@ -465,22 +460,7 @@ uk_data
   : DIGIT PUNCT_HYPHEN hexkey
     {
       if (ps->celist) {
-      if (!ps->dkplist)
-      {
-        if (ps->celist->entry.uk) {
-          /* duplicate entry */
-          char disc_id[41];
-          BD_DEBUG(DBG_PARSER, "KEYDB.cfg: ignoring duplicate unit key entry for %s\n",
-                  str_print_hex(disc_id, ps->celist->entry.discid, 20));
-        } else {
-          ps->dkplist = new_digit_key_pair_entry(ENTRY_TYPE_UK, $1, $3);
-          ps->celist->entry.uk = ps->dkplist;
-        }
-      } else {
-        ps->dkplist->next = new_digit_key_pair_entry(ENTRY_TYPE_UK, $1, $3);
-        if (ps->dkplist->next)
-          ps->dkplist = ps->dkplist->next;
-      }
+        add_digit_key_pair(ps, &ps->celist->entry.uk, ENTRY_TYPE_UK, $1, $3);
       }
     }
   ;
@@ -618,7 +598,7 @@ int keydbcfg_config_file_close(config_file *cfgfile)
     /*X_FREE(cfgfile->list->entry.title);*/
     /*DIGIT_KEY_PAIR_LIST_FREE(cfgfile->list->entry.bn);*/
     /*DIGIT_KEY_PAIR_LIST_FREE(cfgfile->list->entry.pak);*/
-    /*DIGIT_KEY_PAIR_LIST_FREE(cfgfile->list->entry.tk);*/
+    DIGIT_KEY_PAIR_LIST_FREE(cfgfile->list->entry.tk);
     DIGIT_KEY_PAIR_LIST_FREE(cfgfile->list->entry.uk);
     X_FREE(cfgfile->list);
     cfgfile->list = next;
@@ -777,6 +757,28 @@ static int add_entry(title_entry_list *list, int type, const char *entry)
   }
 
   return 1;
+}
+
+/* Function used to add a digit/key pair to the list of the current entry */
+static void add_digit_key_pair(parser_state *ps, digit_key_pair_list **list, int type,
+                               unsigned int digit, const char *key)
+{
+  if (!ps->dkplist)
+  {
+    if (*list) {
+      /* duplicate entry */
+      char disc_id[41];
+      BD_DEBUG(DBG_PARSER, "KEYDB.cfg: ignoring duplicate key entry for %s\n",
+               str_print_hex(disc_id, ps->celist->entry.discid, 20));
+    } else {
+      ps->dkplist = new_digit_key_pair_entry(type, digit, key);
+      *list = ps->dkplist;
+    }
+  } else {
+    ps->dkplist->next = new_digit_key_pair_entry(type, digit, key);
+    if (ps->dkplist->next)
+      ps->dkplist = ps->dkplist->next;
+  }
 }
 
 /* Function used to add a digit/key pair to a list of digit key pair entries */
