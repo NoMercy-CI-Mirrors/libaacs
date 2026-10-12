@@ -49,6 +49,11 @@
 #define ALIGNED_UNIT_LEN 6144  /* aacs block size */
 
 
+/* HD DVD: the keys of the disc and of the selected playlist */
+typedef struct {
+    uint8_t     vuk[16];
+} HDDVD_KEYS;
+
 struct aacs {
     void           *fopen_handle;
     AACS_FILE_OPEN2 fopen;
@@ -92,6 +97,9 @@ struct aacs {
     /* AACS Online (BD-J) */
     uint8_t   device_nonce[16];
     uint8_t   device_binding_id[16];
+
+    /* HD DVD only, NULL on Blu-ray */
+    HDDVD_KEYS *hddvd;
 };
 
 static const uint8_t empty_key[32] = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -183,7 +191,7 @@ static void _update_rl(MKB *mkb)
  * file access utils
  */
 
-static AACS_FILE_H *_file_open(AACS *aacs, const char *file)
+static AACS_FILE_H *open_disc_file(AACS *aacs, const char *file)
 {
     AACS_FILE_H *fp = NULL;
     char        *f_name;
@@ -197,6 +205,13 @@ static AACS_FILE_H *_file_open(AACS *aacs, const char *file)
             X_FREE(f_name);
         }
     }
+
+    return fp;
+}
+
+static AACS_FILE_H *_file_open(AACS *aacs, const char *file)
+{
+    AACS_FILE_H *fp = open_disc_file(aacs, file);
 
     if (!fp) {
         BD_DEBUG(DBG_FILE | DBG_CRIT, "Error opening disc file %s\n", file);
@@ -306,21 +321,48 @@ static size_t _read_mkb_file(AACS *aacs, const char *file, void **pdata)
     return data ? size : 0;
 }
 
+/* reads an HD DVD AACS file, from the backup directory when the file can't be read */
+static size_t read_hddvd_file(AACS *aacs, const char *name, void **data,
+                              size_t (*read_file)(AACS *, const char *, void **))
+{
+    size_t  size = 0;
+    char   *path;
+
+    path = str_printf("AACS" DIR_SEP "%s", name);
+    if (path) {
+        size = read_file(aacs, path, data);
+        X_FREE(path);
+    }
+    if (size < 4) {
+        X_FREE(*data);
+        path = str_printf("AACS_BAK" DIR_SEP "%s", name);
+        if (path) {
+            size = read_file(aacs, path, data);
+            X_FREE(path);
+        }
+    }
+    return size;
+}
+
 static MKB *_mkb_open(AACS *aacs)
 {
     size_t  size;
-    void   *data;
+    void   *data = NULL;
     MKB    *mkb;
 
-    size = _read_mkb_file(aacs, "AACS" DIR_SEP "MKB_RO.inf", &data);
-    if (size < 4) {
-        /* retry with backup file */
-        X_FREE(data);
-        size = _read_mkb_file(aacs, "AACS" DIR_SEP "DUPLICATE" DIR_SEP "MKB_RO.inf", &data);
+    if (aacs->hddvd) {
+        size = read_hddvd_file(aacs, "MKBROM.AACS", &data, _read_mkb_file);
+    } else {
+        size = _read_mkb_file(aacs, "AACS" DIR_SEP "MKB_RO.inf", &data);
+        if (size < 4) {
+            /* retry with backup file */
+            X_FREE(data);
+            size = _read_mkb_file(aacs, "AACS" DIR_SEP "DUPLICATE" DIR_SEP "MKB_RO.inf", &data);
+        }
     }
     if (size < 4) {
         X_FREE(data);
-        BD_DEBUG(DBG_AACS | DBG_CRIT, "Error reading MKB file (AACS/MKB_RO.inf)\n");
+        BD_DEBUG(DBG_AACS | DBG_CRIT, "Error reading MKB file\n");
         return NULL;
     }
 
@@ -1099,12 +1141,68 @@ void aacs_set_fopen(AACS *aacs, void *handle, AACS_FILE_OPEN2 p)
     }
 }
 
+/*
+ * HD DVD
+ */
+
+/* rips rename the AACS directory (ANY!, AAC!) and their packs are already decrypted */
+static int hddvd_disc(AACS *aacs)
+{
+    AACS_FILE_H *fp = open_disc_file(aacs, "AACS" DIR_SEP "VTKF000.AACS");
+
+    if (fp) {
+        file_close(fp);
+        return 1;
+    }
+    return 0;
+}
+
+static int hddvd_open(AACS *aacs)
+{
+    void   *data = NULL;
+    size_t  size;
+    char    str[2*20+1];
+    int     error_code;
+
+    aacs->hddvd = calloc(1, sizeof(*aacs->hddvd));
+    if (!aacs->hddvd) {
+        BD_DEBUG(DBG_AACS | DBG_CRIT, "Out of memory\n");
+        return AACS_ERROR_UNKNOWN;
+    }
+
+    /* the disc ID is the hash of the title key file of the first playlist */
+    size = read_hddvd_file(aacs, "VTKF000.AACS", &data, _read_file);
+    if (size < 4) {
+        X_FREE(data);
+        BD_DEBUG(DBG_AACS | DBG_CRIT, "Failed to read title key file (AACS/VTKF000.AACS)\n");
+        return AACS_ERROR_CORRUPTED_DISC;
+    }
+    crypto_aacs_title_hash(data, size, aacs->disc_id);
+    X_FREE(data);
+    BD_DEBUG(DBG_AACS, "HD DVD disc ID: %s\n", str_print_hex(str, aacs->disc_id, 20));
+
+    error_code = _get_vuk(aacs, aacs->hddvd->vuk);
+    if (error_code != AACS_SUCCESS) {
+        const title_entry_list *ce = _disc_config_entry(aacs);
+        if (ce && ce->entry.tk) {
+            BD_DEBUG(DBG_AACS, "Using title keys from keydb config file\n");
+            return AACS_SUCCESS;
+        }
+    }
+    return error_code;
+}
+
 int aacs_open_device(AACS *aacs, const char *path, const char *configfile_path)
 {
     int error_code;
 
     aacs->path = path ? str_dup(path) : NULL;
     aacs->configfile_path = configfile_path ? str_dup(configfile_path) : NULL;
+
+    if (hddvd_disc(aacs)) {
+        BD_DEBUG(DBG_AACS, "HD DVD disc\n");
+        return hddvd_open(aacs);
+    }
 
     aacs->cc = _read_cc_any(aacs);
     aacs->bee = _get_bus_encryption_enabled(aacs);
@@ -1151,6 +1249,11 @@ void aacs_close(AACS *aacs)
     X_FREE(aacs->path);
 
     cc_free(&aacs->cc);
+
+    if (aacs->hddvd) {
+        memset(aacs->hddvd, 0, sizeof(*aacs->hddvd));
+        X_FREE(aacs->hddvd);
+    }
 
     BD_DEBUG(DBG_AACS, "AACS destroyed!\n");
 
