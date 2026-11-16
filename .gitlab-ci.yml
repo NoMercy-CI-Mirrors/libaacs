@@ -3,6 +3,8 @@ stages:
 
 variables:
     GIT_SUBMODULE_STRATEGY: normal
+    VLC_ANDROID_IMAGE_30: registry.videolan.org/vlc-debian-android-3.0:20260701183656
+    VLC_ANDROID_IMAGE_40: registry.videolan.org/vlc-debian-android:20260610055743
 
 build-debian:
     image: registry.videolan.org/vlc-debian-unstable:20200529132440
@@ -99,3 +101,105 @@ build-win32:
     extends: .build-win-template
     variables:
         TARGET_HOST: "i686-w64-mingw32"
+
+.build-android-template:
+    stage: build
+    tags:
+        - docker
+        - amd64
+    variables:
+        GPG_ERROR_VER: "1.61"
+        GCRYPT_VER: "1.12.2"
+    script:
+        - mkdir sysroot
+        - export PREFIX=`realpath sysroot`
+        - export HOST="$TARGET_HOST"
+        - export TOOLS="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+        # Use the NDK's lowest API level if it cannot target the requested one
+        - |
+          NDK_MIN_API=`sed -n 's/.*"min": *\([0-9]*\).*/\1/p' "$ANDROID_NDK/meta/platforms.json"`
+          API="$ANDROID_API"
+          if [ -n "$NDK_MIN_API" ] && [ "$API" -lt "$NDK_MIN_API" ]; then
+              echo "This NDK starts at API $NDK_MIN_API, building for it instead of API $API"
+              API="$NDK_MIN_API"
+          fi
+          export CC="$TOOLS/${CLANG_TARGET}${API}-clang"
+          export CXX="$TOOLS/${CLANG_TARGET}${API}-clang++"
+          export AR="$TOOLS/llvm-ar"
+          export NM="$TOOLS/llvm-nm"
+          export STRIP="$TOOLS/llvm-strip"
+          export RANLIB="$TOOLS/llvm-ranlib"
+          if [ ! -x "$RANLIB" ]; then export RANLIB="$AR s"; fi
+        - export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
+        - export PATH="$PATH:$PREFIX/bin"
+        #
+        - curl -LO https://gnupg.org/ftp/gcrypt/libgpg-error/libgpg-error-${GPG_ERROR_VER}.tar.bz2
+        - tar xjf libgpg-error-${GPG_ERROR_VER}.tar.bz2
+        - cd libgpg-error-${GPG_ERROR_VER}
+        - ./configure --host="$HOST" --prefix="$PREFIX" --disable-doc --disable-nls --disable-languages --disable-tests --disable-threads --enable-install-gpg-error-config --enable-static --disable-shared --with-pic
+        - make -j $(getconf _NPROCESSORS_ONLN)
+        - make install
+        - cd ..
+        #
+        - curl -LO https://gnupg.org/ftp/gcrypt/libgcrypt/libgcrypt-${GCRYPT_VER}.tar.bz2
+        - tar xjf libgcrypt-${GCRYPT_VER}.tar.bz2
+        - cd libgcrypt-${GCRYPT_VER}
+        # Same Android settings as VLC's gcrypt contrib
+        - |
+          GCRYPT_CONF=""
+          case "$HOST" in
+              arm*)
+                  sed -i -e 's, sha1-armv7-neon.lo,,' -e 's, sha1-armv8-aarch32-ce.lo,,' configure.ac
+                  sed -i -e 's,#ifdef USE_NEON,#if 0 //def USE_NEON,g' cipher/sha1.c
+                  autoreconf -fi
+                  GCRYPT_CONF="--disable-arm-crypto-support"
+                  ;;
+              aarch64*)
+                  GCRYPT_CONF="--disable-arm-crypto-support"
+                  ;;
+              i686*|x86_64*)
+                  GCRYPT_CONF="ac_cv_sys_symbol_underscore=no"
+                  ;;
+          esac
+          ./configure --host="$HOST" --prefix="$PREFIX" --disable-doc --enable-static --disable-shared --with-pic --with-libgpg-error-prefix="$PREFIX" $GCRYPT_CONF
+        - make -j $(getconf _NPROCESSORS_ONLN)
+        - make install
+        - cd ..
+        #
+        - ./bootstrap
+        - mkdir build
+        - cd build
+        - ../configure --host="$HOST" --with-libgpg-error-prefix="$PREFIX" --with-libgcrypt-prefix="$PREFIX"
+        - make -j $(getconf _NPROCESSORS_ONLN)
+
+build-android-arm64:
+    extends: .build-android-template
+    image: $VLC_ANDROID_IMAGE_40
+    variables:
+        TARGET_HOST: "aarch64-linux-android"
+        CLANG_TARGET: "aarch64-linux-android"
+        ANDROID_API: "23"
+
+build-android-armv7:
+    extends: .build-android-template
+    image: $VLC_ANDROID_IMAGE_30
+    variables:
+        TARGET_HOST: "arm-linux-androideabi"
+        CLANG_TARGET: "armv7a-linux-androideabi"
+        ANDROID_API: "17"
+
+build-android-x86:
+    extends: .build-android-template
+    image: $VLC_ANDROID_IMAGE_30
+    variables:
+        TARGET_HOST: "i686-linux-android"
+        CLANG_TARGET: "i686-linux-android"
+        ANDROID_API: "17"
+
+build-android-x86_64:
+    extends: .build-android-template
+    image: $VLC_ANDROID_IMAGE_40
+    variables:
+        TARGET_HOST: "x86_64-linux-android"
+        CLANG_TARGET: "x86_64-linux-android"
+        ANDROID_API: "23"
