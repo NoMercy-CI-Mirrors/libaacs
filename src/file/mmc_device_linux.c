@@ -40,6 +40,11 @@
 
 #ifdef HAVE_MNTENT_H
 #include <mntent.h>
+/* Android has setmntent() and endmntent() only since API 21 */
+#if defined(__ANDROID__) && __ANDROID_API__ < 21
+#define setmntent(path, mode) fopen(path, mode)
+#define endmntent(file)       fclose(file)
+#endif
 #endif
 
 #ifdef HAVE_LINUX_CDROM_H
