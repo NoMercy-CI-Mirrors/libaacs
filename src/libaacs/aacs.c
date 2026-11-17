@@ -1755,3 +1755,42 @@ void aacs_select_title(AACS *aacs, uint32_t title)
 
     BD_DEBUG(DBG_AACS|DBG_CRIT, "aacs_set_title(%d): invalid title !\n", title);
 }
+
+/* a wrapped HD DVD file: "AACS", its kind, the title key's number from 1, its length,
+ * then its name and zeros up to the file at byte 283
+ * kinds 0x01 and 0x11 are encrypted, 0x11 for the text files a content hash table checks, like scripts */
+#define HDDVD_FILE_HEADER_LEN      283
+#define HDDVD_FILE_ENCRYPTED       0x01
+#define HDDVD_FILE_ENCRYPTED_TEXT  0x11
+
+int aacs_decrypt_file(AACS *aacs, uint8_t *buf, size_t size)
+{
+    unsigned        key_ptr;
+    size_t          length;
+    crypto_error_t  crypto_err;
+
+    if (!aacs->hddvd || size < HDDVD_FILE_HEADER_LEN || memcmp(buf, "AACS", 4) ||
+        (buf[4] != HDDVD_FILE_ENCRYPTED && buf[4] != HDDVD_FILE_ENCRYPTED_TEXT)) {
+        BD_DEBUG(DBG_AACS | DBG_CRIT, "Not an encrypted HD DVD file\n");
+        return 0;
+    }
+    key_ptr = MKINT_BE16(buf + 5);
+    length  = MKINT_BE32(buf + 7);
+    if (length > size - HDDVD_FILE_HEADER_LEN) {
+        BD_DEBUG(DBG_AACS | DBG_CRIT, "HD DVD file of %zu bytes in %zu\n", length, size);
+        return 0;
+    }
+    if (key_ptr < 1 || key_ptr > HDDVD_TK_COUNT || !(aacs->hddvd->tk_ready >> (key_ptr - 1) & 1)) {
+        BD_DEBUG(DBG_AACS | DBG_CRIT, "No title key for encrypted HD DVD file (title key %u)\n", key_ptr);
+        return 0;
+    }
+
+    /* encrypted from byte 11 on, a last part shorter than a block stays clear */
+    crypto_err = crypto_aacs_decrypt(aacs->hddvd->tk[key_ptr - 1], buf + 11,
+                                     (HDDVD_FILE_HEADER_LEN + length - 11) / 16 * 16, NULL, 0);
+    if (crypto_err) {
+        LOG_CRYPTO_ERROR(DBG_AACS, "decrypting HD DVD file failed", crypto_err);
+        return 0;
+    }
+    return 1;
+}

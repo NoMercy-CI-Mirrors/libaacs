@@ -21,6 +21,7 @@
 #ifndef AACS_H_
 #define AACS_H_
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifndef AACS_PUBLIC
@@ -164,6 +165,21 @@ AACS_PUBLIC int  aacs_decrypt_unit(AACS *aacs, uint8_t *buf);
  * @return  1 on success, 0 on error
  */
 AACS_PUBLIC int  aacs_decrypt_bus(AACS *aacs, uint8_t *buf);
+
+/**
+ * Decrypt file
+ *
+ * Remove AACS encryption from a file that is stored in an AACS container ("AACS" header).
+ * HD DVD uses these for the files of its menus, Blu-ray does not have them.
+ * The file is decrypted in place with a key of the selected title. Its data starts at byte 283
+ * of the container, the length of the data is at byte 7 (32 bits, big endian).
+ *
+ * @param aacs  AACS object
+ * @param buf  the whole container
+ * @param size  size of buf
+ * @return  1 on success, 0 on error (not an encrypted container, or no key for it)
+ */
+AACS_PUBLIC int  aacs_decrypt_file(AACS *aacs, uint8_t *buf, size_t size);
 
 /*
  * Disc information
