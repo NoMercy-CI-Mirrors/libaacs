@@ -1,3 +1,17 @@
+2026-12-18: Version 0.13.0
+- Add support for decrypting HD DVD discs.
+- Add aacs_decrypt_file() to decrypt the files of HD DVD menus.
+- Add Android support.
+- Load the MK, VID and VUK from the configuration only when needed, and read
+  the configuration file only once.
+- aacs_info: add a silent mode and a flag to disable caching.
+- aacs_info: show cached revocation lists only when asked.
+- Do not return an empty BD-J root certificate hash.
+- Distribute a .xz tarball.
+- Fix a stack buffer overflow when resolving symlinked paths.
+- Fix building aacs_info with libudfread in non-default include paths.
+- Fix memory leaks.
+
 2026-07-14: Version 0.12.0
 - Add aacs2_get_bdj_root_cert_hash().
 - Add a tool to dump the content of a CCI file.
